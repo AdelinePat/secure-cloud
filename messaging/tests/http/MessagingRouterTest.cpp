@@ -273,7 +273,7 @@ TEST_F(MessagingRouterTest, RejectsMalformedMessages) {
   auto noNonce = message();
   noNonce.erase("nonce");
   auto badVersion = message();
-  badVersion["encryption_version"] = 5;
+  badVersion["encryption_version"] = 6;
   for (const auto& body : {std::string("{"), noNonce.dump(), badVersion.dump()}) {
     SCOPED_TRACE(body);
     EXPECT_EQ(errorOf(call(verb::post, path, "alice", body)), "INVALID_MESSAGE");
@@ -288,8 +288,10 @@ TEST_F(MessagingRouterTest, RejectsMalformedMessages) {
   notBase64["ciphertext"] = "!!!!";
   auto invalidGroupEnvelope = message();
   invalidGroupEnvelope["encryption_version"] = 4;
-  for (const auto& body :
-       {badId, shortNonce, shortCiphertext, notBase64, invalidGroupEnvelope}) {
+  auto invalidGroupFileEnvelope = message();
+  invalidGroupFileEnvelope["encryption_version"] = 5;
+  for (const auto& body : {badId, shortNonce, shortCiphertext, notBase64,
+                          invalidGroupEnvelope, invalidGroupFileEnvelope}) {
     SCOPED_TRACE(body.dump());
     EXPECT_EQ(errorOf(call(verb::post, path, "alice", body.dump())),
               "INVALID_ENCRYPTED_MESSAGE");

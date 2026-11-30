@@ -408,7 +408,7 @@ void TestMainWindow::loginNavigationAndTokenRotation() {
   list->setCurrentRow(3);
   QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), QString("invited"));
   QTRY_VERIFY(send->isEnabled());
-  QVERIFY(attach && !attach->isEnabled());
+  QVERIFY(attach && attach->isEnabled());
   input->setText("Hello, group");
   send->click();
   QTRY_VERIFY(!sentGroupMessage.isEmpty());

@@ -18,9 +18,14 @@ struct MessageKey {
 };
 
 std::string context(const QString& conversationId, const QString& messageId,
-                    bool ownCopy) {
-  return (QStringList{ownCopy ? "securechat-group-v4-own" : "securechat-group-v4-peer",
-                      conversationId, messageId}).join('/').toStdString();
+                    int version, bool ownCopy) {
+  if (version != kGroupTextMessageVersion && version != kGroupFileMessageVersion) {
+    throw std::runtime_error("Unsupported group message version");
+  }
+  const auto domain = QStringLiteral("securechat-group-v%1-%2")
+                          .arg(version)
+                          .arg(ownCopy ? QStringLiteral("own") : QStringLiteral("peer"));
+  return (QStringList{domain, conversationId, messageId}).join('/').toStdString();
 }
 
 void deriveKey(MessageKey& key, const std::string& info,
@@ -55,12 +60,12 @@ crypto::EncryptedMessage payload(const QByteArray& nonce,
 crypto::EncryptedMessage GroupMessage::encrypt(
     const QByteArray& text, const QString& conversationId,
     const QString& messageId, const crypto::PrivateKey& localKey,
-    const QHash<QString, crypto::SessionKeys>& peers) {
+    const QHash<QString, crypto::SessionKeys>& peers, int version) {
   if (peers.size() != 2) {
     throw std::runtime_error("Two peer keys are required");
   }
 
-  const auto peerContext = context(conversationId, messageId, false);
+  const auto peerContext = context(conversationId, messageId, version, false);
   QJsonObject recipients;
   for (auto peer = peers.cbegin(); peer != peers.cend(); ++peer) {
     MessageKey key;
@@ -73,7 +78,7 @@ crypto::EncryptedMessage GroupMessage::encrypt(
   }
 
   MessageKey ownKey;
-  deriveKey(ownKey, context(conversationId, messageId, true),
+  deriveKey(ownKey, context(conversationId, messageId, version, true),
             localKey.data(), localKey.size());
   auto own = crypto::MessageCrypto::encrypt(text.toStdString(), ownKey.bytes);
   const auto json = QJsonDocument(QJsonObject{
@@ -88,13 +93,13 @@ QByteArray GroupMessage::decrypt(
     const QString& conversationId, const QString& messageId,
     const QString& senderId, const QString& localId,
     const crypto::PrivateKey& localKey,
-    const QHash<QString, crypto::SessionKeys>& peers) {
+    const QHash<QString, crypto::SessionKeys>& peers, int version) {
   const auto object = QJsonDocument::fromJson(envelope).object();
   constexpr auto strict = QByteArray::AbortOnBase64DecodingErrors;
   MessageKey key;
   crypto::EncryptedMessage encrypted;
   if (senderId == localId) {
-    deriveKey(key, context(conversationId, messageId, true),
+    deriveKey(key, context(conversationId, messageId, version, true),
               localKey.data(), localKey.size());
     encrypted = payload(nonce, QByteArray::fromBase64(
         object.value("own").toString().toLatin1(), strict));
@@ -104,7 +109,7 @@ QByteArray GroupMessage::decrypt(
       throw std::runtime_error("Unknown group sender");
     }
     const auto recipient = object.value("recipients").toObject().value(localId).toObject();
-    deriveKey(key, context(conversationId, messageId, false),
+    deriveKey(key, context(conversationId, messageId, version, false),
               sender->rx.data(), sender->rx.size());
     encrypted = payload(
         QByteArray::fromBase64(recipient.value("nonce").toString().toLatin1(), strict),

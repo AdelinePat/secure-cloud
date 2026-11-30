@@ -7,6 +7,7 @@
 #include "crypto/MessageCrypto.hpp"
 #include "network/MessageCodec.hpp"
 #include "network/GroupMessage.hpp"
+#include "network/FileMessage.hpp"
 
 int main() {
   if (sodium_init() < 0) {
@@ -84,5 +85,57 @@ int main() {
   } catch (const std::runtime_error&) {
     rejectsOutsider = true;
   }
-  return rejectsWrongMessage && rejectsOutsider ? 0 : 1;
+  if (!rejectsWrongMessage || !rejectsOutsider) {
+    return 1;
+  }
+
+  const crypto::Bytes fileContents{'a', 'b', 'c'};
+  crypto::FileEncryptor fileEncryptor;
+  const auto encryptedChunk = fileEncryptor.encryptChunk(
+      fileContents.data(), fileContents.size(), true);
+  network::FileMessage file;
+  file.fileId = "3bae935a-a384-4e10-bfd6-21295d82cac3";
+  file.name = "group.txt";
+  file.size = fileContents.size();
+  file.key = fileEncryptor.key();
+  file.header = fileEncryptor.header();
+
+  constexpr int fileVersion = network::kGroupFileMessageVersion;
+  const auto groupFile = network::GroupMessage::encrypt(
+      network::FileMessageCodec::serialize(file), "group", "file",
+      aliceKeys.privateKey, {{"bob", aliceSessionKeys}, {"charlie", aliceToCharlie}},
+      fileVersion);
+  const QByteArray fileEnvelope(
+      reinterpret_cast<const char*>(groupFile.ciphertext.data()), groupFile.ciphertext.size());
+  const QByteArray fileNonce(
+      reinterpret_cast<const char*>(groupFile.nonce.data()), groupFile.nonce.size());
+
+  const auto canReadFile = [&](const QString& reader, const crypto::PrivateKey& key,
+                               const QHash<QString, crypto::SessionKeys>& peers) {
+    const auto metadata = network::GroupMessage::decrypt(
+        fileEnvelope, fileNonce, "group", "file", "alice", reader, key, peers, fileVersion);
+    const auto parsed = network::FileMessageCodec::parse(metadata);
+    if (!parsed || parsed->fileId != file.fileId || parsed->name != file.name) {
+      return false;
+    }
+    crypto::FileDecryptor decryptor(parsed->key, parsed->header);
+    return decryptor.decryptChunk(encryptedChunk.data(), encryptedChunk.size()) ==
+               fileContents && decryptor.finished();
+  };
+
+  if (!canReadFile("bob", bobKeys.privateKey, {{"alice", bobSessionKeys}}) ||
+      !canReadFile("charlie", charlieKeys.privateKey, {{"alice", charlieFromAlice}}) ||
+      !canReadFile("alice", aliceKeys.privateKey, {})) {
+    return 1;
+  }
+
+  try {
+    network::GroupMessage::decrypt(fileEnvelope, fileNonce, "group", "file", "alice",
+                                   "bob", bobKeys.privateKey, {{"alice", bobSessionKeys}},
+                                   network::kGroupTextMessageVersion);
+    return 1;
+  } catch (const std::runtime_error&) {
+    // The message version is authenticated through the key context.
+  }
+  return 0;
 }

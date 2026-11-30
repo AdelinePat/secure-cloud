@@ -164,6 +164,21 @@ def run(project):
                   group_history[0]["encryption_version"] == 4,
                   "Group message missing or changed in history")
 
+        group_file_id = str(uuid.uuid4())
+        group_file_payload = {
+            **group_payload, "message_id": group_file_id, "encryption_version": 5,
+        }
+        request(port, "POST", messages, 400, token=alice, data=group_file_payload)
+        request(port, "POST", group_messages, 201, token=alice, data=group_file_payload)
+        for member_token in (alice, bob, charlie):
+            group_history = request(port, "GET", group_messages, 200,
+                                    token=member_token)["messages"]
+            check(any(entry["message_id"] == group_file_id and
+                      entry["encryption_version"] == 5 and
+                      entry["ciphertext"] == group_file_payload["ciphertext"]
+                      for entry in group_history),
+                  "Group file envelope missing or changed in history")
+
         message_id = str(uuid.uuid4())
         request(port, "POST", messages, 201, token=alice,
                 data={"message_id": message_id, "user_id": bob_id,

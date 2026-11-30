@@ -747,13 +747,15 @@ void MainWindow::sendEncrypted(const QString& conversationId,
 
   try {
     crypto::EncryptedMessage encryptedMessage;
-    if (encryptionVersion == network::kGroupTextMessageVersion) {
+    if (encryptionVersion == network::kGroupTextMessageVersion ||
+        encryptionVersion == network::kGroupFileMessageVersion) {
       const auto group = groupConversationKeys_.constFind(conversationId);
       if (!identityKeyPair_ || group == groupConversationKeys_.cend()) {
         throw std::runtime_error("Group keys unavailable");
       }
       encryptedMessage = network::GroupMessage::encrypt(
-          plaintext, conversationId, messageId, identityKeyPair_->privateKey, group.value());
+          plaintext, conversationId, messageId, identityKeyPair_->privateKey,
+          group.value(), encryptionVersion);
     } else {
       const auto keys = conversationKeys_.constFind(conversationId);
       if (keys == conversationKeys_.cend()) {
@@ -794,7 +796,8 @@ void MainWindow::setComposerEnabled(bool enabled) {
 void MainWindow::onAttachClicked() {
   if (currentConversationId_.isEmpty() || accessToken_.isEmpty() ||
       !attachButton_->isEnabled() ||
-      !conversationKeys_.contains(currentConversationId_)) {
+      (!conversationKeys_.contains(currentConversationId_) &&
+       !groupConversationKeys_.contains(currentConversationId_))) {
     return;
   }
   const QString path = QFileDialog::getOpenFileName(this, "Send a file");
@@ -842,7 +845,8 @@ void MainWindow::connectFileTransfers() {
           [this](const QString& id, const QString& conversationId,
                  const network::FileMessage& file) {
             if (!transferLabels_.remove(id)) return;
-            if (!conversationKeys_.contains(conversationId)) {
+            const bool group = groupConversationKeys_.contains(conversationId);
+            if (!group && !conversationKeys_.contains(conversationId)) {
               // Keys are cleared while the peer identity is re-checked.
               statusBar()->showMessage(
                   "File uploaded but not shared: conversation key unavailable");
@@ -853,7 +857,8 @@ void MainWindow::connectFileTransfers() {
             chatMessage.file = file;
             sendEncrypted(conversationId, chatMessage,
                           network::FileMessageCodec::serialize(file),
-                          network::kFileMessageVersion);
+                          group ? network::kGroupFileMessageVersion
+                                : network::kFileMessageVersion);
             statusBar()->showMessage("Sent " + network::safeFileName(file.name),
                                      5000);
           });
@@ -1117,7 +1122,7 @@ void MainWindow::loadGroupPeerKeys(const QString& id, quint64 session,
 
           groupConversationKeys_[id].swap(groupKeys);
           showDetails(details.join("\n\n"));
-          sendButton_->setEnabled(true);
+          setComposerEnabled(true);
           historyTimer_->start();
           requestActiveHistory();
         } catch (const std::exception& e) {
@@ -1239,17 +1244,27 @@ void MainWindow::applyHistory(const QString& conversationId,
     chatMessage.encryptionVersion =
         message.value("encryption_version").toInt(1);
     const auto group = groupConversationKeys_.constFind(conversationId);
-    if (chatMessage.encryptionVersion == network::kGroupTextMessageVersion &&
-        identityKeyPair_ && group != groupConversationKeys_.cend()) {
+    const bool groupFile =
+        chatMessage.encryptionVersion == network::kGroupFileMessageVersion;
+    if ((chatMessage.encryptionVersion == network::kGroupTextMessageVersion ||
+         groupFile) && identityKeyPair_ && group != groupConversationKeys_.cend()) {
       try {
         constexpr auto strict = QByteArray::AbortOnBase64DecodingErrors;
         auto plain = network::GroupMessage::decrypt(
             QByteArray::fromBase64(ciphertext.toLatin1(), strict),
             QByteArray::fromBase64(nonce.toLatin1(), strict),
             conversationId, messageId, senderId, currentUserId_,
-            identityKeyPair_->privateKey, group.value());
-        chatMessage.text = QString::fromUtf8(plain);
-        sodium_memzero(plain.data(), plain.size());
+            identityKeyPair_->privateKey, group.value(), chatMessage.encryptionVersion);
+        const auto wipe = qScopeGuard([&plain] {
+          sodium_memzero(plain.data(), plain.size());
+        });
+        if (groupFile) {
+          chatMessage.file = network::FileMessageCodec::parse(plain);
+          chatMessage.text = chatMessage.file ? chatMessage.file->text
+                                              : "[Invalid file message]";
+        } else {
+          chatMessage.text = QString::fromUtf8(plain);
+        }
       } catch (const std::exception&) {
         chatMessage.text = "[Unable to decrypt]";
       }

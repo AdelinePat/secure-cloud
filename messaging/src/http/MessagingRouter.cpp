@@ -399,7 +399,7 @@ Response MessagingRouter::sendMessage(const Request& request,
         body["ciphertext"].is_string() && body.contains("encryption_version") &&
         body["encryption_version"].is_number_integer() &&
         body["encryption_version"] >= 1 &&
-        body["encryption_version"] <= 4;  // 3: file message, 4: group text envelope
+        body["encryption_version"] <= 5;  // 4: group text, 5: group file metadata
     if (!validBody) {
       return errorResponse(request, status::bad_request, "INVALID_MESSAGE");
     }
@@ -417,7 +417,7 @@ Response MessagingRouter::sendMessage(const Request& request,
     }
 
     const auto version = body["encryption_version"].get<int>();
-    if (version == 4) {
+    if (version == 4 || version == 5) {
       const auto conversation = repositories_.conversations.findById(conversationId);
       if (!conversation || !validGroupEnvelope(*ciphertext, *conversation, userId)) {
         return errorResponse(request, status::bad_request, "INVALID_ENCRYPTED_MESSAGE");
