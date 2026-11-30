@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_USER: securechat_test
       POSTGRES_DB: securechat_test
-      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_PASSWORD: securechat_test_only
     tmpfs:
       - /var/lib/postgresql
     volumes:
@@ -29,9 +29,9 @@ services:
       DB_HOST: db
       DB_PORT: 5432
       POSTGRES_USER: securechat_test
-      POSTGRES_PASSWORD: ""
+      POSTGRES_PASSWORD: securechat_test_only
       POSTGRES_DB: securechat_test
-      AUTH_DATABASE_URL: host=db port=5432 dbname=securechat_test user=securechat_test
+      AUTH_DATABASE_URL: host=db port=5432 dbname=securechat_test user=securechat_test password=securechat_test_only
       AUTH_JWT_PRIVATE_KEY_PATH: /tmp/securechat-jwt/private.pem
       AUTH_JWT_PUBLIC_KEY_PATH: /tmp/securechat-jwt/public.pem
       MESSAGING_JWT_PUBLIC_KEY_PATH: /tmp/securechat-jwt/public.pem

@@ -69,6 +69,47 @@ bool isPublicKey(const std::string& key) {
   return decoded && decoded->size() == crypto_kx_PUBLICKEYBYTES;
 }
 
+bool validGroupEnvelope(const std::vector<unsigned char>& ciphertext,
+                        const messaging::domain::Conversation& conversation,
+                        const std::string& sender) {
+  if (conversation.participants.size() != 3) {
+    return false;
+  }
+
+  const auto envelope =
+      json::parse(ciphertext.begin(), ciphertext.end(), nullptr, false);
+  if (!envelope.is_object() || !envelope.contains("own") ||
+      !envelope["own"].is_string() || !envelope.contains("recipients") ||
+      !envelope["recipients"].is_object() || envelope["recipients"].size() != 2) {
+    return false;
+  }
+
+  const auto own = decodeBase64(envelope["own"].get<std::string>(), kMaxCiphertextBytes);
+  if (!own || own->size() < crypto_secretbox_MACBYTES) {
+    return false;
+  }
+
+  const auto& recipients = envelope["recipients"];
+  for (const auto& participant : conversation.participants) {
+    if (participant.user_id == sender) continue;
+    const auto entry = recipients.find(participant.user_id);
+    if (entry == recipients.end() || !entry->is_object() ||
+        !entry->contains("nonce") || !(*entry)["nonce"].is_string() ||
+        !entry->contains("ciphertext") || !(*entry)["ciphertext"].is_string()) {
+      return false;
+    }
+    const auto nonce = decodeBase64((*entry)["nonce"].get<std::string>(),
+                                    crypto_secretbox_NONCEBYTES);
+    const auto box = decodeBase64((*entry)["ciphertext"].get<std::string>(),
+                                  kMaxCiphertextBytes);
+    if (!nonce || nonce->size() != crypto_secretbox_NONCEBYTES ||
+        !box || box->size() < crypto_secretbox_MACBYTES) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 MessagingRouter::MessagingRouter(Repositories repositories,
@@ -89,10 +130,11 @@ Response MessagingRouter::route(const Request& request) {
   const bool isIdentityKey = path == "/identity-key";
   const bool isConversations = path == "/conversations";
   const auto peerKeyId = conversationRouteId(path, "/peer-key");
+  const auto peerKeysId = conversationRouteId(path, "/peer-keys");
   const auto messagesId = conversationRouteId(path, "/messages");
 
   const bool known = (method == verb::put && isIdentityKey) ||
-                     (method == verb::get && peerKeyId) ||
+                     (method == verb::get && (peerKeyId || peerKeysId)) ||
                      ((method == verb::post || method == verb::get) &&
                       (isConversations || messagesId));
   if (!known) {
@@ -112,6 +154,7 @@ Response MessagingRouter::route(const Request& request) {
 
   if (isIdentityKey) return publishIdentityKey(request, *userId);
   if (peerKeyId) return getPeerKey(request, *userId, *peerKeyId);
+  if (peerKeysId) return getPeerKeys(request, *userId, *peerKeysId);
   if (isConversations) {
     return method == verb::post ? createConversation(request, *userId)
                                 : listConversations(request, *userId);
@@ -195,6 +238,37 @@ Response MessagingRouter::getPeerKey(const Request& request,
     std::cerr << "Identity endpoint failed: " << e.what() << '\n';
     return errorResponse(request, status::internal_server_error,
                          "INTERNAL_ERROR");
+  }
+}
+
+Response MessagingRouter::getPeerKeys(const Request& request,
+                                      const std::string& userId,
+                                      const std::string& conversationId) {
+  if (!common::security::isUuid(conversationId)) {
+    return errorResponse(request, status::bad_request, "INVALID_CONVERSATION_ID");
+  }
+
+  try {
+    const auto conversation = repositories_.conversations.findById(conversationId);
+    if (!conversation ||
+        !repositories_.conversations.findRole(conversationId, userId)) {
+      return errorResponse(request, status::forbidden, "FORBIDDEN");
+    }
+
+    auto peers = json::array();
+    for (const auto& member : conversation->participants) {
+      if (member.user_id == userId) continue;
+      const auto key = repositories_.users.findIdentityKey(member.user_id);
+      if (!key || !isPublicKey(*key)) {
+        return errorResponse(request, status::conflict, "PEER_KEY_UNAVAILABLE");
+      }
+      peers.push_back({{"user_id", member.user_id}, {"public_key", *key}});
+    }
+
+    return jsonResponse(request, status::ok, json{{"peers", peers}}.dump());
+  } catch (const std::exception&) {
+    std::cerr << "Group peer key lookup failed\n";
+    return errorResponse(request, status::internal_server_error, "INTERNAL_ERROR");
   }
 }
 
@@ -325,7 +399,7 @@ Response MessagingRouter::sendMessage(const Request& request,
         body["ciphertext"].is_string() && body.contains("encryption_version") &&
         body["encryption_version"].is_number_integer() &&
         body["encryption_version"] >= 1 &&
-        body["encryption_version"] <= 3;  // 3: file message (see File_API.md)
+        body["encryption_version"] <= 4;  // 3: file message, 4: group text envelope
     if (!validBody) {
       return errorResponse(request, status::bad_request, "INVALID_MESSAGE");
     }
@@ -342,14 +416,21 @@ Response MessagingRouter::sendMessage(const Request& request,
                            "INVALID_ENCRYPTED_MESSAGE");
     }
 
+    const auto version = body["encryption_version"].get<int>();
+    if (version == 4) {
+      const auto conversation = repositories_.conversations.findById(conversationId);
+      if (!conversation || !validGroupEnvelope(*ciphertext, *conversation, userId)) {
+        return errorResponse(request, status::bad_request, "INVALID_ENCRYPTED_MESSAGE");
+      }
+    }
+
     domain::Message message;
     message.id = messageId;
     message.conversation_id = conversationId;
     message.user_id = userId;
     message.ciphertext = *ciphertext;
     message.nonce = nonceBase64;
-    message.encryption_version =
-        static_cast<int16_t>(body["encryption_version"].get<int>());
+    message.encryption_version = static_cast<int16_t>(version);
 
     const auto stored = repositories_.messages.create(message);
 

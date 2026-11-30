@@ -35,6 +35,7 @@ struct Repositories {
 //   GET  /health
 //   PUT  /identity-key                   publish the caller's public key
 //   GET  /conversations/{id}/peer-key    the other member's public key (1:1)
+//   GET  /conversations/{id}/peer-keys   other members' public keys
 //   POST /conversations                  create a conversation
 //   GET  /conversations                  the caller's conversations
 //   POST /conversations/{id}/messages    send an encrypted message
@@ -56,6 +57,8 @@ class MessagingRouter {
                               const std::string& userId);
   Response getPeerKey(const Request& request, const std::string& userId,
                       const std::string& conversationId);
+  Response getPeerKeys(const Request& request, const std::string& userId,
+                       const std::string& conversationId);
   Response createConversation(const Request& request,
                               const std::string& userId);
   Response listConversations(const Request& request,
